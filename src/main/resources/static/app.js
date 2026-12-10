@@ -3,7 +3,7 @@ import { attachmentAccept, attachmentError, attachmentPath, attachmentRuns, atta
 const $ = (id) => document.getElementById(id);
 const state = { records: [], filename: "", sourceFile: null, page: 1, pageSize: 10, busy: false, dirty: false, editing: null,
   editedRows: new Set(), aiEnabled: false, aiResults: new Map(), attachmentFiles: [], attachmentRuns: [], attachments: linkAttachments([]),
-  batchRunning: false, stopBatch: false };
+  batchRunning: false, stopBatch: false, trainingWorkbookId: null };
 const statusClasses = { "공개": "public", "부분공개": "partial", "비공개": "private", "검토필요": "pending" };
 const aiRecommendations = { PUBLIC: "공개", PRIVATE: "비공개", PARTIAL: "부분공개", NEEDS_REVIEW: "검토필요" };
 const disclosureDecisions = new Set(["공개", "부분공개", "비공개"]);
@@ -169,6 +169,7 @@ function replaceRecords(records, filename) {
   if (state.sourceFile) state.attachmentFiles = [];
   state.records = records;
   state.editedRows.clear();
+  state.trainingWorkbookId = null;
   state.filename = filename;
   state.page = 1;
   state.dirty = true;
@@ -414,6 +415,7 @@ $("records-body").addEventListener("click", event => {
   $("ai-complete").checked = false;
   renderReviewAttachments(row);
   renderAiResult(row, state.aiResults.get(sourceKey(row)));
+  $("training-note").hidden = !state.aiEnabled;
   $("review-dialog").showModal();
 });
 function renderReviewAttachments(row) {
@@ -461,13 +463,16 @@ async function requestAiReview(row, uploads) {
   const data = new FormData();
   data.append("record", new Blob([JSON.stringify(row)], { type: "application/json" }), "record.json");
   data.append("completeRecord", "true");
+  data.append("captureTraining", "true");
   uploads.forEach((file, index) => {
     const extension = file.name.slice(file.name.lastIndexOf(".")).toLowerCase();
     data.append("attachments", file, `attachment-${index + 1}${extension}`);
   });
   const result = await (await api("/api/records/ai/review", { method: "POST", body: data })).json();
   const files = new Map(uploads.map((file, index) => [`attachment-${index + 1}`, attachmentPath(file)]));
-  const entry = { result, files, originalStatus: row.originalStatus };
+  const capturedInput = result.trainingContext?.user ?? null;
+  delete result.trainingContext;
+  const entry = { result, capturedInput, files, originalStatus: row.originalStatus };
   state.aiResults.set(sourceKey(row), entry);
   return entry;
 }
@@ -515,7 +520,9 @@ $("ai-run").addEventListener("click", () => task(async () => {
   summary.textContent = uploads.length ? "로컬 Qwen이 엑셀 입력 정보와 첨부를 등록 법령과 대조하고 있습니다."
     : "로컬 Qwen이 엑셀 입력 정보를 등록 법령과 대조하고 있습니다.";
   try {
-    renderAiResult(row, await requestAiReview(row, uploads));
+    const entry = await requestAiReview(row, uploads);
+    updateDisclosureFields(row);
+    renderAiResult(row, entry);
   } catch (error) {
     summary.textContent = error.message;
   }
@@ -600,7 +607,7 @@ $("ai-bulk-complete").addEventListener("click", () => {
   }
   state.dirty = true;
   render();
-  notify(`AI 추천 ${count}건을 검토완료로 적용했습니다. 결과 다운로드로 엑셀에 저장해 주세요.`);
+  notify(`AI 추천 ${count}건을 검토완료로 적용했습니다. Qwen에 학습시키려면 해당 행을 개별 검토해 적용해 주세요.`);
 });
 $("ai-fill").addEventListener("click", () => {
   const row = state.records.find(item => sourceKey(item) === state.editing);
@@ -618,7 +625,7 @@ $("ai-fill").addEventListener("click", () => {
 });
 function updateDisclosureFields(row) {
   const decision = $("decision-input").value;
-  const useGrades = Boolean(row?.sourceSheet) && ["비공개", "부분공개"].includes(decision);
+  const useGrades = Boolean(row?.sourceSheet || state.aiEnabled) && ["비공개", "부분공개"].includes(decision);
   $("grades-label").hidden = $("grades-input").hidden = !useGrades;
   $("grades-input").disabled = !useGrades;
   const useRestrictedPart = Boolean(row?.sourceSheet) && decision === "부분공개";
@@ -658,18 +665,83 @@ $("review-form").addEventListener("submit", event => {
     $("grades-input").reportValidity();
     return;
   }
-  row.decision = decision;
-  row.reason = $("reason-input").value.trim();
-  row.nonDisclosureReason = row.decision === "공개" ? "" : $("non-disclosure-input").value.trim();
-  row.nonDisclosureGrades = grades ? [...new Set(grades.split(",").map(Number))] : [];
-  row.restrictedPart = $("restricted-part-input").disabled ? "" : $("restricted-part-input").value.trim();
-  row.reviewed = $("reviewed-input").checked;
-  state.editedRows.add(sourceKey(row));
-  state.dirty = true;
-  $("review-dialog").close();
-  render();
-  notify("검토 결과를 적용했습니다. 결과 다운로드로 파일에 보관해 주세요.");
+  const reviewed = $("reviewed-input").checked;
+  if (state.aiEnabled && reviewed && ["비공개", "부분공개"].includes(decision) && !grades) {
+    $("grades-input").setCustomValidity("자동 학습을 위해 실제 적용한 비공개호수를 입력해 주세요.");
+    $("grades-input").reportValidity();
+    return;
+  }
+  const updated = { ...row, decision, reviewed, reason: $("reason-input").value.trim(),
+    nonDisclosureReason: decision === "공개" ? "" : $("non-disclosure-input").value.trim(),
+    nonDisclosureGrades: grades ? [...new Set(grades.split(",").map(Number))] : [],
+    restrictedPart: $("restricted-part-input").disabled ? "" : $("restricted-part-input").value.trim() };
+  task(async () => {
+    let message = "검토 결과를 적용했습니다. 결과 다운로드로 파일에 보관해 주세요.";
+    let level = "";
+    if (state.aiEnabled) {
+      try {
+        const { change } = await saveTrainingFeedback(updated);
+        if (change === "SAVED") message = "검토 결과를 적용하고 Qwen 자동 학습 대기열에 추가했습니다.";
+        if (change === "REMOVED") message = "검토 결과를 적용하고 자동 학습 사례에서 제외했습니다.";
+        if (change === "MISSING_SOURCE") {
+          message = "검토 결과를 적용했습니다. 학습에 쓸 본문 또는 첨부 검토 결과가 없습니다.";
+          level = "info";
+        }
+        void refreshTrainingStatus();
+      } catch (error) {
+        message = `검토 결과는 화면에 적용했습니다. 학습 사례 저장 실패 · ${error.message}`;
+        level = "error";
+      }
+    }
+    Object.assign(row, updated);
+    state.editedRows.add(sourceKey(row));
+    state.dirty = true;
+    $("review-dialog").close();
+    render();
+    notify(message, level);
+  });
 });
+
+async function trainingDigest(bytes) {
+  const digest = await crypto.subtle.digest("SHA-256", bytes);
+  return Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, "0")).join("");
+}
+
+async function saveTrainingFeedback(row) {
+  const key = sourceKey(row);
+  state.trainingWorkbookId ??= await trainingDigest(await state.sourceFile.arrayBuffer());
+  const sequence = row.parentFolderSequence || (row.sourceSheet === "FOLDER" && row.sourceSequence) || key;
+  const encode = new TextEncoder();
+  const [id, groupId] = await Promise.all([
+    trainingDigest(encode.encode(state.trainingWorkbookId + ":" + key)),
+    trainingDigest(encode.encode(state.trainingWorkbookId + ":" + sequence.trim()))
+  ]);
+  const entry = state.aiResults.get(key);
+  const capturedInput = entry?.capturedInput ?? null;
+  const requiresAttachments = Boolean(linkedFiles(row).length || $("ai-attachments").files.length || linkIssue(row));
+  return (await api("/api/records/ai/training/feedback", jsonRequest({ id, groupId, record: row, capturedInput, requiresAttachments }))).json();
+}
+
+const trainingStages = {
+  IDLE: "", QUEUED: "자동 학습 대기 중", RUNNING: "Qwen 자동 학습 중",
+  WAITING_GPU: "GPU 메모리 대기 중 · 사용 가능하면 자동 재시도", READY: "Qwen 학습 완료 · 새 어댑터 생성",
+  SETUP_REQUIRED: "학습 환경 확인 필요", FAILED: "자동 학습 오류 · 로컬 training.log 확인"
+};
+async function refreshTrainingStatus() {
+  if (!state.aiEnabled) return;
+  let message;
+  try {
+    const status = await (await api("/api/records/ai/training/status", { signal: AbortSignal.timeout(3000) })).json();
+    const label = trainingStages[status.stage] ?? "자동 학습 상태 확인 중";
+    message = label && (label + (status.cases ? ` · 사례 ${status.cases.toLocaleString()}건` : ""));
+  } catch {
+    message = "자동 학습 상태를 확인할 수 없습니다.";
+  }
+  const trainingStatus = $("training-status");
+  if (trainingStatus.textContent !== message) trainingStatus.textContent = message;
+  trainingStatus.hidden = !message;
+}
+
 $("decision-input").addEventListener("change", () => {
   $("decision-input").setCustomValidity("");
   $("reviewed-input").setCustomValidity("");
@@ -711,5 +783,9 @@ async function initialize() {
   });
   if (!$("connection-dot").classList.contains("online")) $("connection").textContent = "서버 연결 확인 필요";
   render();
+  if (state.aiEnabled) {
+    void refreshTrainingStatus();
+    setInterval(refreshTrainingStatus, 10000);
+  }
 }
 initialize();

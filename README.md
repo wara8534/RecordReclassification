@@ -203,7 +203,11 @@ Java는 주민등록번호·이메일·전화번호·일부 계좌번호 패턴�
 | POST | `/api/records/export` | multipart `file`(원본)과 `edits`(application/json, `{ edits }`) 또는 `records`(application/json, `{ records }`)로 결과 작성 |
 | POST | `/api/records/process` | multipart `file` 한 번으로 업로드·자동 분류·결과 엑셀 반환 |
 | GET | `/api/records/ai/status` | 로컬 AI 모드 설정 여부 |
-| POST | `/api/records/ai/review` | multipart `record`(application/json), `completeRecord=true`, `attachments`(선택)로 전체 검토 추천·근거 위치·검토 범위 반환 |
+| POST | `/api/records/ai/review` | multipart `record`(application/json), `completeRecord=true`, `attachments`(선택)로 검토 추천·근거 위치·범위 반환. `captureTraining=true`를 요청하면 최종 모델 입력도 반환 |
+| POST | `/api/records/ai/training/feedback` | 개별 검토에서 확정한 판단을 로컬 학습 대기열에 등록 또는 갱신 |
+| GET | `/api/records/ai/training/status` | 로컬 백그라운드 학습 상태와 최신 어댑터 경로 반환 |
+
+담당자가 확정한 결과를 Qwen에 학습하려면 [실무자 검토 결과로 학습](ai-training/public-records/README.md#실무자-검토-결과로-학습)을 참고하세요.
 
 프로젝트 구조: `src/main/java/kr/records`는 Java API·분류·엑셀 처리, `src/main/resources/static`은 화면, `src/test/java/kr/records`는 테스트입니다.
 

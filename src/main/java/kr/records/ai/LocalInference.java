@@ -16,8 +16,6 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.time.Duration;
-import java.time.LocalDate;
-import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
@@ -93,10 +91,8 @@ class LocalInference {
                 "model", "recordon-qwen", "temperature", 0, "max_tokens", 1200,
                 "chat_template_kwargs", Map.of("enable_thinking", false),
                 "response_format", Map.of("type", "json_schema", "schema", schema(input.stage() == ReviewStage.PART)),
-                "messages", List.of(Map.of("role", "system", "content", PROMPT + "\n[등록 법령 원문]\n" + policy.article9Text()),
-                    Map.of("role", "user", "content", json.writeValueAsString(Map.of(
-                        "policySource", policy.source(), "policyVersion", policy.version(),
-                        "reviewDate", LocalDate.now(ZoneId.of("Asia/Seoul")).toString(), "input", input)))));
+                "messages", List.of(Map.of("role", "system", "content", systemPrompt(policy)),
+                    Map.of("role", "user", "content", json.writeValueAsString(userInput(policy, input)))));
             response = post(endpoint, "application/json", HttpRequest.BodyPublishers.ofByteArray(json.writeValueAsBytes(payload)), 180);
         } catch (JsonProcessingException e) {
             throw new ProcessingUnavailableException("Qwen 입력을 처리할 수 없습니다.", e);
@@ -110,6 +106,14 @@ class LocalInference {
         } catch (JsonProcessingException e) {
             return null;
         }
+    }
+
+    static String systemPrompt(PolicyContext policy) {
+        return PROMPT + "\n[등록 법령 원문]\n" + policy.article9Text();
+    }
+
+    static ModelUserInput userInput(PolicyContext policy, ReviewInput input) {
+        return new ModelUserInput(policy.source(), policy.version(), policy.reviewDate().toString(), input);
     }
 
     private Extraction extract(URI endpoint, Attachment attachment) throws ProcessingUnavailableException {

@@ -41,7 +41,7 @@
           </section>
         </div>
       </section>
-      <div class="batch-controls" id="batch-controls" hidden><button type="button" class="button primary" id="ai-batch" disabled>일괄 AI 검토 시작</button><button type="button" class="button secondary" id="ai-batch-stop" hidden>현재 건 이후 중지</button><p id="ai-batch-progress" class="muted small" role="status"></p></div>
+      <div class="batch-controls" id="batch-controls" hidden><button type="button" class="button primary" id="ai-batch" disabled>일괄 AI 검토 시작</button><button type="button" class="button secondary" id="ai-batch-stop" hidden>현재 건 이후 중지</button><p id="ai-batch-progress" class="muted small" role="status"></p><p id="training-status" class="muted small" role="status" hidden></p></div>
       <div id="notice" class="notice" role="status" hidden></div>
       <section class="stats" id="classification-stats" aria-label="분류 현황">
         <article class="stat"><span>전체 기록물 <i>▤</i></span><div><strong id="total-count">0</strong><small>건</small></div><p id="file-name">아직 불러온 파일이 없습니다</p></article>
@@ -124,6 +124,7 @@
       <label for="reason-input">판단근거</label><textarea id="reason-input" rows="6" maxlength="2000" required></textarea>
       <label class="checkbox-label"><input type="checkbox" id="reviewed-input"> 이 기록물의 검토를 완료했습니다</label>
       <p class="muted small">‘검토필요’ 상태에서는 검토 완료로 저장할 수 없습니다.</p>
+      <p id="training-note" class="muted small" hidden>개별 검토를 완료하면 가림 처리한 입력과 판단 결과를 이 PC의 Qwen 학습에 사용합니다.</p>
       <div class="dialog-actions"><button type="button" class="button secondary" data-close="review-dialog">취소</button><button type="submit" class="button primary">검토 결과 적용</button></div>
     </form>
   </dialog>

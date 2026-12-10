@@ -18,6 +18,14 @@ final class PatternSensitiveDataScreen implements AiReviewPipeline.SensitiveData
         new Rule("계좌번호", "(?<=계좌번호)\\s*[:：]?\\s*[0-9](?:[0-9 -]{6,24})[0-9](?![0-9])")
     );
 
+    private static final Pattern LABELED_IDENTIFIER = Pattern.compile(
+        "(성명|이름|주소|거주지)[ \\t]*[:：][ \\t]*[^\\r\\n,;]+"
+    );
+
+    static String maskForTraining(String text) {
+        return LABELED_IDENTIFIER.matcher(mask(text, null, null)).replaceAll("$1: [가림]");
+    }
+
     @Override
     public MaskedInput prepare(Metadata metadata, List<Evidence> evidence) {
         var maskedMetadata = new Metadata(mask(metadata.title(), null, null), mask(metadata.department(), null, null),
@@ -29,7 +37,7 @@ final class PatternSensitiveDataScreen implements AiReviewPipeline.SensitiveData
         return new MaskedInput(maskedMetadata, maskedEvidence, List.copyOf(signals));
     }
 
-    private String mask(String value, String evidenceId, List<SensitiveSignal> signals) {
+    private static String mask(String value, String evidenceId, List<SensitiveSignal> signals) {
         for (Rule rule : RULES) {
             var matches = rule.pattern().matcher(value);
             if (matches.find()) {
